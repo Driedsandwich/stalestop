@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {AbstractCallback} from "reactive-lib/abstract-base/AbstractCallback.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 
 contract MarketFunds {
     error MarketOnly();
@@ -28,11 +29,12 @@ contract StaleStopMarket is AbstractCallback {
     event CollateralAdded(address indexed borrower, uint256 amount);
 
     error InvalidConfiguration();
+    error DeployerOnly();
     error NewBorrowsBlocked();
     error InvalidAmount();
     error BorrowLimit();
-    error TransferFailed();
 
+    address private immutable deployer = msg.sender;
     uint256 public immutable maxAge;
     MarketFunds public immutable funds;
     bool public paused = true;
@@ -41,10 +43,15 @@ contract StaleStopMarket is AbstractCallback {
     mapping(address borrower => uint256) public collateral;
     mapping(address borrower => uint256) public debt;
 
-    constructor(address callbackProxy, uint256 maxAge_) payable AbstractCallback(callbackProxy) {
-        if (callbackProxy.code.length == 0 || maxAge_ == 0) revert InvalidConfiguration();
+    constructor(IPayable proxy_, address reactive_, uint256 maxAge_) payable AbstractCallback(proxy_, reactive_) {
+        if (address(proxy_).code.length == 0 || reactive_ == address(0) || maxAge_ == 0) revert InvalidConfiguration();
         maxAge = maxAge_;
         funds = new MarketFunds();
+    }
+
+    function coverDebt() external {
+        if (msg.sender != deployer) revert DeployerOnly();
+        _coverDebt();
     }
 
     function borrowsBlocked() public view returns (bool) {
@@ -52,7 +59,7 @@ contract StaleStopMarket is AbstractCallback {
             paused || lastUpdatedAt == 0 || lastUpdatedAt > block.timestamp || block.timestamp - lastUpdatedAt >= maxAge;
     }
 
-    function pause(address rvmId, uint256 updatedAt) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function pause(address reactive_, uint256 updatedAt) external onlyServiceProvider onlyCallbackSender(reactive_) {
         uint256 nowAt = block.timestamp;
         if (updatedAt == 0 || updatedAt < lastUpdatedAt || updatedAt > nowAt || nowAt - updatedAt < maxAge) return;
         if (paused && updatedAt == lastUpdatedAt) return;
@@ -62,7 +69,7 @@ contract StaleStopMarket is AbstractCallback {
         emit MarketPaused(updatedAt, nowAt);
     }
 
-    function unpause(address rvmId, uint256 updatedAt) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function unpause(address reactive_, uint256 updatedAt) external onlyServiceProvider onlyCallbackSender(reactive_) {
         uint256 nowAt = block.timestamp;
         if (updatedAt <= lastUpdatedAt || updatedAt > nowAt || nowAt - updatedAt >= maxAge) return;
 

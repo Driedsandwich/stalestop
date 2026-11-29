@@ -6,10 +6,6 @@ export const marketPaused = parseAbiItem('event MarketPaused(uint256 indexed las
 export const pauseRequested = parseAbiItem(
   'event PauseRequested(uint256 indexed lastUpdatedAt, uint256 cronAt, bytes32 cronTxHash)',
 );
-export const callback = parseAbiItem(
-  'event Callback(uint256 indexed chain_id, address indexed _contract, uint64 indexed gas_limit, bytes payload)',
-);
-
 export const feedAbi = parseAbi([
   'function publisher() view returns (address)',
   'function running() view returns (bool)',
@@ -25,7 +21,7 @@ export const marketAbi = parseAbi([
   'function paused() view returns (bool)',
   'function borrowsBlocked() view returns (bool)',
   'function lastUpdatedAt() view returns (uint256)',
-  'function pause(address rvmId, uint256 updatedAt)',
+  'function _CALLBACK_SENDER() view returns (address)',
 ]);
 
 export const reactiveAbi = parseAbi([

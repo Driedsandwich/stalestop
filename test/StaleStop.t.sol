@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test, Vm} from "forge-std/Test.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {MockPriceFeed} from "../src/MockPriceFeed.sol";
 import {StaleStopMarket, MarketFunds} from "../src/StaleStopMarket.sol";
 import {StaleStopReactive} from "../src/StaleStopReactive.sol";
@@ -12,10 +15,9 @@ contract StaleStopTest is Test {
     uint256 private constant BASE = 84532;
     uint256 private constant LASNA = 5318007;
     uint256 private constant UNICHAIN = 1301;
-    address private constant SERVICE = 0x0000000000000000000000000000000000fffFfF;
-    address private constant OTHER_SYSTEM = 0x8888888888888888888888888888888888888888;
+    address private constant CRON_EMITTER = 0x0000000000000000000000000000000000fffFfF;
+    address private constant SYSTEM = 0x8888888888888888888888888888888888888888;
     address private constant PROXY = 0x775c9B990ADe401060B78D0e98684eEf8d2466C1;
-    address private constant DEPLOYER = address(0xA11CE);
     address private constant BORROWER = address(0xB0B);
     uint256 private constant START = 1_700_000_000;
     uint256 private constant N = 10;
@@ -24,14 +26,12 @@ contract StaleStopTest is Test {
     uint256 private constant PRICE_TOPIC = uint256(keccak256("PriceUpdated(uint256,uint256)"));
     bytes32 private constant CRON1_TOPIC = 0xf02d6ea5c22a71cffe930a4523fcb4f129be6c804db50e4202fb4e0b07ccb514;
     uint64 private constant CALLBACK_GAS = 1_000_000;
-    bytes32 private constant CALLBACK_TOPIC = keccak256("Callback(uint256,address,uint64,bytes)");
+    uint256 private constant CUSTOM_CRON_TOPIC = uint256(keccak256("CustomCron(uint256)"));
     bytes32 private constant REQUEST_TOPIC = keccak256("PauseRequested(uint256,uint256,bytes32)");
 
     MockPriceFeed private feed;
     StaleStopMarket private market;
     StaleStopReactive private watcher;
-    StaleStopReactive private reactor;
-    StaleStopReactive private wordReactor;
     MockSystem private system;
     MockCallbackProxy private proxy;
 
@@ -42,14 +42,11 @@ contract StaleStopTest is Test {
         vm.etch(PROXY, address(new MockCallbackProxy()).code);
         proxy = MockCallbackProxy(payable(PROXY));
         feed = new MockPriceFeed();
-        vm.deal(DEPLOYER, 1 ether);
-        vm.prank(DEPLOYER);
-        market = new StaleStopMarket{value: 1 ether}(PROXY, N);
-        reactor = _newWatcher(type(uint256).max);
-        wordReactor = _newWatcher(0);
-        vm.etch(SERVICE, address(new MockSystem()).code);
-        system = MockSystem(payable(SERVICE));
-        watcher = _newWatcher(type(uint256).max);
+        vm.etch(SYSTEM, address(new MockSystem()).code);
+        system = MockSystem(payable(SYSTEM));
+        watcher = _newWatcher(0, type(uint256).max);
+        market = new StaleStopMarket{value: 1 ether}(IPayable(payable(PROXY)), address(watcher), N);
+        watcher.setMarket(address(market));
         watcher.subscribe(false);
         watcher.subscribe(true);
         vm.deal(address(this), 10 ether);
@@ -58,14 +55,13 @@ contract StaleStopTest is Test {
         market.addCollateral{value: 2 ether}();
     }
 
-    function testExactSubscriptionsOnlyOnLasnaInstance() public {
-        assertEq(system.subscriptionCount(address(reactor)), 0);
+    function testExactSubscriptionsAndSystemOnlyReaction() public {
         assertEq(system.subscriptionCount(address(watcher)), 2);
         _assertSubscription(0, BASE, address(feed), PRICE_TOPIC);
-        _assertSubscription(1, LASNA, SERVICE, uint256(CRON1_TOPIC));
+        _assertSubscription(1, LASNA, CRON_EMITTER, uint256(CRON1_TOPIC));
         assertEq(watcher.lastUpdatedAt(), 0);
         IReactive.LogRecord memory log = _priceLog(START);
-        vm.expectRevert(bytes("VM only"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), SYSTEM));
         watcher.react(log);
     }
 
@@ -76,22 +72,40 @@ contract StaleStopTest is Test {
         vm.prank(BORROWER);
         vm.expectRevert(StaleStopReactive.DeployerOnly.selector);
         watcher.subscribe(false);
-        vm.expectRevert(bytes("Reactive Network only"));
-        reactor.subscribe(true);
+    }
+
+    function testReactionsTrackStateBeforeDeployerSetsMarket() public {
+        watcher = _newWatcher(0, type(uint256).max);
+        assertEq(address(market._SERVICE_PROVIDER()), PROXY);
+        vm.expectRevert(StaleStopReactive.DeployerOnly.selector);
+        vm.prank(BORROWER);
+        watcher.setMarket(address(market));
+        vm.expectRevert(StaleStopReactive.InvalidConfiguration.selector);
+        watcher.setMarket(address(0));
+
+        assertEq(_react(_priceLog(START)).length, 0);
+        vm.warp(START + N);
+        assertEq(_react(_cronLog()).length, 0);
+        assertEq(watcher.lastUpdatedAt(), START);
+        assertEq(watcher.lastCronAt(), START + N);
+
+        market = new StaleStopMarket{value: 10 wei}(IPayable(payable(PROXY)), address(watcher), N);
+        watcher.setMarket(address(market));
+        vm.warp(START + N + 1);
+        _deliver(_callback(_react(_priceLog(START + N + 1))));
+        assertFalse(market.borrowsBlocked());
     }
 
     function testDeployerCanRemoveAndRestoreCronWithoutStoppingPriceSubscription() public {
         vm.prank(BORROWER);
         vm.expectRevert(StaleStopReactive.DeployerOnly.selector);
         watcher.unsubscribeCron();
-        vm.expectRevert(bytes("Reactive Network only"));
-        reactor.unsubscribeCron();
         watcher.unsubscribeCron();
         watcher.unsubscribeCron();
         assertEq(system.subscriptionCount(address(watcher)), 1);
         _assertSubscription(0, BASE, address(feed), PRICE_TOPIC);
         watcher.subscribe(true);
-        _assertSubscription(1, LASNA, SERVICE, uint256(CRON1_TOPIC));
+        _assertSubscription(1, LASNA, CRON_EMITTER, uint256(CRON1_TOPIC));
     }
 
     function testFeedPublishesStopsAndResumesWithBlockTimestamps() public {
@@ -139,6 +153,7 @@ contract StaleStopTest is Test {
         vm.warp(START + N);
         Vm.Log[] memory logs = _react(_cronLog());
         assertEq(logs.length, 2);
+        assertEq(logs[0].emitter, address(watcher));
         assertEq(logs[0].topics[0], REQUEST_TOPIC);
         assertEq(uint256(logs[0].topics[1]), START);
         (uint256 observedAt, bytes32 cronTxHash) = abi.decode(logs[0].data, (uint256, bytes32));
@@ -177,26 +192,26 @@ contract StaleStopTest is Test {
 
     function testCustomClockUsesPlausibleTimestampWord() public {
         _open();
-        wordReactor.react(_priceLog(START));
+        StaleStopReactive customWatcher = _customWatcherWithHeartbeat();
         vm.warp(START + N - 1);
         assertFalse(market.borrowsBlocked());
         vm.warp(START + N + 5);
-        IReactive.LogRecord memory tick = _cronLog();
+        IReactive.LogRecord memory tick = _customCronLog();
         tick.data = abi.encode(START + N - 1);
         vm.recordLogs();
-        wordReactor.react(tick);
+        system.dispatch(customWatcher, tick);
         assertEq(vm.getRecordedLogs().length, 0);
         tick.data = abi.encode(START + N);
         vm.recordLogs();
-        wordReactor.react(tick);
+        system.dispatch(customWatcher, tick);
         assertEq(vm.getRecordedLogs().length, 2);
-        assertEq(wordReactor.lastCronAt(), START + N);
+        assertEq(customWatcher.lastCronAt(), START + N);
     }
 
     function testNoCronStillBlocksAtDeadlineWithoutSettingPauseFlag() public {
         _open();
         vm.warp(START + N);
-        assertEq(reactor.lastCronAt(), 0);
+        assertEq(watcher.lastCronAt(), 0);
         assertFalse(market.paused());
         assertTrue(market.borrowsBlocked());
         vm.prank(BORROWER);
@@ -217,18 +232,18 @@ contract StaleStopTest is Test {
         IReactive.LogRecord memory log = _priceLog(START + 1);
         assertEq(_react(_priceLog(START)).length, 0);
         vm.warp(START + 3);
-        log.chain_id = UNICHAIN;
+        log.chainId = UNICHAIN;
         assertEq(_react(log).length, 0);
-        log.chain_id = BASE;
-        log._contract = BORROWER;
+        log.chainId = BASE;
+        log.contractAddress = BORROWER;
         assertEq(_react(log).length, 0);
-        log._contract = address(feed);
-        log.topic_0 += 1;
+        log.contractAddress = address(feed);
+        log.topic0 += 1;
         assertEq(_react(log).length, 0);
-        log.topic_0 = PRICE_TOPIC;
+        log.topic0 = PRICE_TOPIC;
         log.data = hex"0102";
         assertEq(_react(log).length, 0);
-        assertEq(reactor.lastUpdatedAt(), START);
+        assertEq(watcher.lastUpdatedAt(), START);
         assertEq(_react(_priceLog(START + 3)).length, 1);
         assertEq(_react(_priceLog(START)).length, 0);
     }
@@ -237,52 +252,52 @@ contract StaleStopTest is Test {
         _open();
         vm.warp(START + N);
         IReactive.LogRecord memory tick = _cronLog();
-        tick._contract = OTHER_SYSTEM;
+        tick.contractAddress = SYSTEM;
         assertEq(_react(tick).length, 0);
-        tick._contract = SERVICE;
-        tick.chain_id = BASE;
+        tick.contractAddress = CRON_EMITTER;
+        tick.chainId = BASE;
         assertEq(_react(tick).length, 0);
-        tick.chain_id = LASNA;
-        tick.topic_0 += 1;
+        tick.chainId = LASNA;
+        tick.topic0 += 1;
         assertEq(_react(tick).length, 0);
-        assertEq(reactor.lastCronAt(), 0);
+        assertEq(watcher.lastCronAt(), 0);
         assertEq(_react(_cronLog()).length, 2);
     }
 
-    function testCron1WithOneDataWordUsesReactVmClockByDefault() public {
+    function testCron1WithOneDataWordUsesLasnaClock() public {
         _open();
         vm.warp(START + N);
         IReactive.LogRecord memory tick = _cronLog();
-        tick.data = abi.encode(tick.block_number);
+        tick.data = abi.encode(tick.blockNumber);
         assertEq(_react(tick).length, 2);
-        assertEq(reactor.lastCronAt(), START + N);
+        assertEq(watcher.lastCronAt(), START + N);
     }
 
     function testCronUsesDeploymentChainId() public {
         vm.chainId(BASE);
-        watcher = _newWatcher(type(uint256).max);
+        watcher = _newWatcher(0, type(uint256).max);
         watcher.subscribe(true);
-        _assertSubscription(0, BASE, SERVICE, uint256(CRON1_TOPIC));
+        _assertSubscription(0, BASE, CRON_EMITTER, uint256(CRON1_TOPIC));
     }
 
     function testCustomClockFallsBackForEmptyData() public {
-        wordReactor.react(_priceLog(START));
+        StaleStopReactive customWatcher = _customWatcherWithHeartbeat();
         vm.warp(START + N);
         vm.recordLogs();
-        wordReactor.react(_cronLog());
+        system.dispatch(customWatcher, _customCronLog());
         assertEq(vm.getRecordedLogs().length, 2);
-        assertEq(wordReactor.lastCronAt(), START + N);
+        assertEq(customWatcher.lastCronAt(), START + N);
     }
 
     function testCustomClockFallsBackForBlockNumber() public {
-        wordReactor.react(_priceLog(START));
+        StaleStopReactive customWatcher = _customWatcherWithHeartbeat();
         vm.warp(START + N);
-        IReactive.LogRecord memory tick = _cronLog();
-        tick.data = abi.encode(tick.block_number);
+        IReactive.LogRecord memory tick = _customCronLog();
+        tick.data = abi.encode(tick.blockNumber);
         vm.recordLogs();
-        wordReactor.react(tick);
+        system.dispatch(customWatcher, tick);
         assertEq(vm.getRecordedLogs().length, 2);
-        assertEq(wordReactor.lastCronAt(), START + N);
+        assertEq(customWatcher.lastCronAt(), START + N);
     }
 
     function testPauseRetriesAreSpacedAndCappedUntilFreshHeartbeat() public {
@@ -305,10 +320,10 @@ contract StaleStopTest is Test {
         assertEq(_react(_cronLog()).length, 2);
     }
 
-    function testHeartbeatAheadOfReactVmCanOpenMarketWhenDestinationClockCatchesUp() public {
+    function testHeartbeatAheadOfLasnaCanOpenMarketWhenDestinationClockCatchesUp() public {
         vm.warp(START - 1);
         bytes memory payload = _callback(_react(_priceLog(START)));
-        assertEq(reactor.lastUpdatedAt(), START);
+        assertEq(watcher.lastUpdatedAt(), START);
         _deliver(payload);
         assertTrue(market.borrowsBlocked());
         vm.warp(START);
@@ -322,7 +337,7 @@ contract StaleStopTest is Test {
         assertEq(_react(_priceLog(START + 1)).length, 0);
         vm.warp(START + 2);
         assertEq(_react(_priceLog(START + 2)).length, 0);
-        assertEq(reactor.lastUpdatedAt(), START + 2);
+        assertEq(watcher.lastUpdatedAt(), START + 2);
         assertEq(market.lastUpdatedAt(), START);
         vm.warp(START + 3);
         _deliver(_callback(_react(_priceLog(START + 3))));
@@ -356,19 +371,24 @@ contract StaleStopTest is Test {
         assertEq(PROXY.balance, proxyBalance + 1 wei);
     }
 
-    function testCallbackRejectsWrongSenderAndWrongRvmId() public {
+    function testCallbackRejectsWrongProxyAndWrongReactiveSender() public {
+        address otherReactive = address(_newWatcher(0, type(uint256).max));
         vm.prank(BORROWER);
-        vm.expectRevert(bytes("Authorized sender only"));
-        market.pause(DEPLOYER, START);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, BORROWER, PROXY));
+        market.pause(address(watcher), START);
         vm.prank(BORROWER);
-        vm.expectRevert(bytes("Authorized sender only"));
-        market.unpause(DEPLOYER, START);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, BORROWER, PROXY));
+        market.unpause(address(watcher), START);
         vm.prank(PROXY);
-        vm.expectRevert(bytes("Authorized RVM ID only"));
-        market.pause(BORROWER, START);
+        vm.expectRevert(
+            abi.encodeWithSelector(AbstractCallback.CallbackNotAuthorized.selector, otherReactive, address(watcher))
+        );
+        market.pause(otherReactive, START);
         vm.prank(PROXY);
-        vm.expectRevert(bytes("Authorized RVM ID only"));
-        market.unpause(BORROWER, START);
+        vm.expectRevert(
+            abi.encodeWithSelector(AbstractCallback.CallbackNotAuthorized.selector, otherReactive, address(watcher))
+        );
+        market.unpause(otherReactive, START);
     }
 
     function testDestinationRejectsFutureEarlyAndReplayCallbacks() public {
@@ -414,18 +434,18 @@ contract StaleStopTest is Test {
 
     function testDebtStopsReactionAndCallbackUntilOfficialCoverDebtPays() public {
         _open();
-        uint256 serviceBalance = SERVICE.balance;
+        uint256 systemBalance = SYSTEM.balance;
         vm.warp(START + N);
         system.setDebt(address(watcher), 2 wei);
         vm.deal(address(watcher), 1 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 2 wei, 1 wei));
         watcher.coverDebt();
         vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(watcher)));
-        system.dispatch(address(watcher), reactor, _cronLog());
+        system.dispatch(watcher, _cronLog());
         vm.deal(address(watcher), 2 wei);
         watcher.coverDebt();
         assertEq(system.debt(address(watcher)), 0);
-        assertEq(SERVICE.balance, serviceBalance + 2 wei);
+        assertEq(SYSTEM.balance, systemBalance + 2 wei);
 
         bytes memory pausePayload = _callback(_react(_cronLog()));
         proxy.setDebt(address(market), 2 wei);
@@ -434,7 +454,7 @@ contract StaleStopTest is Test {
         assertTrue(market.borrowsBlocked());
         assertFalse(market.paused());
         vm.deal(address(market), 1 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 2 wei, 1 wei));
         market.coverDebt();
         vm.deal(address(market), 2 wei);
         market.coverDebt();
@@ -445,11 +465,38 @@ contract StaleStopTest is Test {
         assertTrue(market.paused());
     }
 
+    function testVendorDepositsPayDebtAndCreditReserves() public {
+        system.setDebt(address(watcher), 4 wei);
+        proxy.setDebt(address(market), 3 wei);
+        (bool sent,) = address(watcher).call{value: 2 wei}("");
+        assertTrue(sent);
+        assertEq(address(watcher).balance, 2 wei);
+        assertEq(system.debt(address(watcher)), 4 wei);
+
+        vm.expectRevert(StaleStopReactive.DeployerOnly.selector);
+        vm.prank(BORROWER);
+        watcher.coverDebt();
+        vm.expectRevert(StaleStopMarket.DeployerOnly.selector);
+        vm.prank(BORROWER);
+        market.coverDebt();
+
+        system.depositTo{value: 2 wei}(address(watcher));
+        assertEq(system.debt(address(watcher)), 2 wei);
+        assertEq(system.reserves(address(watcher)), 0);
+        system.depositTo{value: 5 wei}(address(watcher));
+        proxy.depositTo{value: 7 wei}(address(market));
+        assertEq(system.debt(address(watcher)), 0);
+        assertEq(proxy.debt(address(market)), 0);
+        assertEq(system.reserves(address(watcher)), 3 wei);
+        assertEq(proxy.reserves(address(market)), 4 wei);
+        _open();
+    }
+
     function testLendingFundsAreOutsideCallbackBilling() public {
         MarketFunds funds = market.funds();
         uint256 fundsBefore = address(funds).balance;
         vm.deal(address(market), 0);
-        vm.expectRevert(bytes("Insufficient funds"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 1 wei, 0));
         proxy.charge(market, 1 wei);
         vm.prank(BORROWER);
         vm.expectRevert(MarketFunds.MarketOnly.selector);
@@ -483,8 +530,14 @@ contract StaleStopTest is Test {
         assertFalse(market.borrowsBlocked());
     }
 
-    function _newWatcher(uint256 clockWord) private returns (StaleStopReactive) {
-        return new StaleStopReactive(address(feed), address(market), UNICHAIN, N, address(0), 0, clockWord);
+    function _newWatcher(uint256 cronTopic, uint256 clockWord) private returns (StaleStopReactive) {
+        return new StaleStopReactive(address(feed), UNICHAIN, N, address(0), cronTopic, clockWord);
+    }
+
+    function _customWatcherWithHeartbeat() private returns (StaleStopReactive customWatcher) {
+        customWatcher = _newWatcher(CUSTOM_CRON_TOPIC, 0);
+        customWatcher.setMarket(address(market));
+        system.dispatch(customWatcher, _priceLog(START));
     }
 
     function _assertSubscription(uint256 index, uint256 chain, address emitter, uint256 topic) private view {
@@ -499,45 +552,56 @@ contract StaleStopTest is Test {
     }
 
     function _priceLog(uint256 at) private view returns (IReactive.LogRecord memory log) {
-        log.chain_id = BASE;
-        log._contract = address(feed);
-        log.topic_0 = PRICE_TOPIC;
+        log.chainId = BASE;
+        log.contractAddress = address(feed);
+        log.topic0 = PRICE_TOPIC;
+        log.opCode = 1;
         log.data = abi.encode(PRICE, at);
     }
 
     function _feedLog(Vm.Log memory entry) private pure returns (IReactive.LogRecord memory log) {
-        log.chain_id = BASE;
-        log._contract = entry.emitter;
-        log.topic_0 = uint256(entry.topics[0]);
+        log.chainId = BASE;
+        log.contractAddress = entry.emitter;
+        log.topic0 = uint256(entry.topics[0]);
+        log.opCode = entry.topics.length;
         log.data = entry.data;
     }
 
     function _cronLog() private pure returns (IReactive.LogRecord memory log) {
-        log.chain_id = LASNA;
-        log._contract = SERVICE;
-        log.topic_0 = uint256(CRON1_TOPIC);
-        log.block_number = 99999;
-        log.tx_hash = 42;
+        log.chainId = LASNA;
+        log.contractAddress = CRON_EMITTER;
+        log.topic0 = uint256(CRON1_TOPIC);
+        log.opCode = 1;
+        log.blockNumber = 99999;
+        log.txHash = 42;
+    }
+
+    function _customCronLog() private pure returns (IReactive.LogRecord memory log) {
+        log = _cronLog();
+        log.topic0 = CUSTOM_CRON_TOPIC;
     }
 
     function _react(IReactive.LogRecord memory log) private returns (Vm.Log[] memory) {
         vm.recordLogs();
-        system.dispatch(address(watcher), reactor, log);
+        system.dispatch(watcher, log);
         return vm.getRecordedLogs();
     }
 
     function _callback(Vm.Log[] memory logs) private view returns (bytes memory payload) {
         assertGt(logs.length, 0);
         Vm.Log memory entry = logs[logs.length - 1];
-        assertEq(entry.emitter, address(reactor));
-        assertEq(entry.topics[0], CALLBACK_TOPIC);
-        assertEq(uint256(entry.topics[1]), UNICHAIN);
-        assertEq(address(uint160(uint256(entry.topics[2]))), address(market));
-        assertEq(uint256(entry.topics[3]), CALLBACK_GAS);
-        return abi.decode(entry.data, (bytes));
+        assertEq(entry.emitter, SYSTEM);
+        assertEq(entry.topics[0], MockSystem.CallbackRecorded.selector);
+        assertEq(address(uint160(uint256(entry.topics[1]))), address(watcher));
+        (uint256 chainId, address recipient, uint64 gasLimit, bytes memory data) =
+            abi.decode(entry.data, (uint256, address, uint64, bytes));
+        assertEq(chainId, UNICHAIN);
+        assertEq(recipient, address(market));
+        assertEq(gasLimit, CALLBACK_GAS);
+        return data;
     }
 
     function _deliver(bytes memory payload) private {
-        proxy.deliver(address(market), CALLBACK_GAS, payload, DEPLOYER);
+        proxy.deliver(address(market), CALLBACK_GAS, payload, address(watcher));
     }
 }

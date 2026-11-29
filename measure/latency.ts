@@ -1,12 +1,12 @@
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { encodeFunctionData, isAddressEqual, maxUint256, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
+import { isAddressEqual, maxUint256, parseEventLogs, toHex, zeroHash } from 'viem';
 import type { Address, Hash, PublicClient, TransactionReceipt } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { z } from 'zod';
-import { callback, feedStopped, marketAbi, marketPaused, pauseRequested, priceUpdated, reactiveAbi } from '../client/abi.js';
-import { address, boundedInteger, chainClient, client, destination, env, errorMessage, json, LASNA_CHAIN_ID, UserError } from '../client/config.js';
+import { feedStopped, marketAbi, marketPaused, pauseRequested, priceUpdated, reactiveAbi } from '../client/abi.js';
+import { address, boundedInteger, chainClient, destination, env, errorMessage, json, LASNA_CHAIN_ID, UserError } from '../client/config.js';
 import { readMarketAt } from '../client/read.js';
 
 const txHash = z.custom<Hash>((value) => typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value));
@@ -16,6 +16,7 @@ const trialsSchema = z.array(z.object({
   maxAgeSeconds: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   marketAddress: z.string(),
   watcherAddress: z.string().optional(),
+  watcherDeploymentBlock: blockNumber.optional(),
   updateTxHash: txHash,
   stopTxHash: txHash,
   marketOpenBlock: blockNumber,
@@ -165,6 +166,25 @@ async function findPauseHash(rpc: PublicClient, market: Address, updatedAt: bigi
   throw new UserError('MissingDestinationPauseEvent');
 }
 
+async function findReactionHash(lasna: PublicClient, watcher: Address, updatedAt: bigint, start: bigint | undefined) {
+  if (start === undefined) throw new UserError('SupplyReactionTxHashOrWatcherDeploymentBlock');
+  const end = await lasna.getBlockNumber();
+  let hash: Hash | undefined;
+  for (let fromBlock = start; fromBlock <= end; fromBlock += 2_000n) {
+    const toBlock = fromBlock + 1_999n < end ? fromBlock + 1_999n : end;
+    const logs = await lasna.getLogs({
+      address: watcher, event: pauseRequested, args: { lastUpdatedAt: updatedAt }, fromBlock, toBlock, strict: true,
+    });
+    for (const log of logs) {
+      if (log.removed) continue;
+      if (hash && hash !== log.transactionHash) throw new UserError('MultiplePauseRequestsSupplyReactionTxHash');
+      hash = log.transactionHash;
+    }
+  }
+  if (!hash) throw new UserError('MissingLasnaPauseRequest');
+  return hash;
+}
+
 function decisionTimestamp(data: `0x${string}`, timestampWord: bigint, reactionTimestamp: bigint) {
   if (timestampWord === maxUint256) return reactionTimestamp;
   const offset = Number(timestampWord) * 64 + 2;
@@ -224,26 +244,29 @@ async function liveReport(trials: Trial[], destinationOnly: boolean) {
 
       stage = 'reaction';
       if (destinationOnly) throw new UserError('DestinationOnlyMode');
-      if (!trial.reactionTxHash) throw new UserError('MissingReactionTxHash');
       if (!trial.watcherAddress) throw new UserError('MissingWatcherAddress');
       const watcher = address(trial.watcherAddress, 'watcherAddress');
       const lasna = await (lasnaClient ??= chainClient('LASNA_RPC_URL', LASNA_CHAIN_ID));
-      const vm = process.env.REACT_VM_RPC_URL ? client(process.env.REACT_VM_RPC_URL) : lasna;
-      const [configuration, reactionReceipt] = await Promise.all([
-        lasna.readContract({ address: watcher, abi: reactiveAbi, functionName: 'configuration' }),
-        successfulReceipt(vm, trial.reactionTxHash),
+      const reactionHash = trial.reactionTxHash
+        ?? await findReactionHash(lasna, watcher, originUpdate.timestamp, trial.watcherDeploymentBlock);
+      const reactionReceipt = await successfulReceipt(lasna, reactionHash);
+      const [configuration, reaction, callbackSender] = await Promise.all([
+        lasna.readContract({
+          address: watcher, abi: reactiveAbi, functionName: 'configuration', blockNumber: reactionReceipt.blockNumber,
+        }),
+        observe(lasna, reactionReceipt),
+        marketRpc.readContract({
+          address: market, abi: marketAbi, functionName: '_CALLBACK_SENDER', blockNumber: pause.blockNumber,
+        }),
       ]);
       const [configuredFeed, configuredMarket, n, destinationId, emitter, topic, timestampWord] = configuration;
       if (!isAddressEqual(configuredFeed, feed) || !isAddressEqual(configuredMarket, market) || n !== BigInt(trial.maxAgeSeconds)
-        || destinationId !== BigInt(chain.id)) throw new UserError('WatcherConfigurationMismatch');
+        || destinationId !== BigInt(chain.id) || !isAddressEqual(callbackSender, watcher)) {
+        throw new UserError('WatcherConfigurationMismatch');
+      }
       const detected = parseEventLogs({ abi: [pauseRequested], logs: reactionReceipt.logs })
         .find((log) => isAddressEqual(log.address, watcher) && log.args.lastUpdatedAt === originUpdate.timestamp);
-      const expectedPayload = encodeFunctionData({ abi: marketAbi, functionName: 'pause', args: [zeroAddress, originUpdate.timestamp] });
-      const dispatched = parseEventLogs({ abi: [callback], logs: reactionReceipt.logs })
-        .some((log) => isAddressEqual(log.address, watcher) && log.args.chain_id === destinationId
-          && isAddressEqual(log.args._contract, market) && log.args.payload === expectedPayload);
-      const reaction = await observe(vm, reactionReceipt);
-      if (!detected || !dispatched || detected.args.cronAt < expiry || detected.args.cronAt > reaction.timestamp) {
+      if (!detected || detected.args.cronAt < expiry || detected.args.cronAt > reaction.timestamp) {
         throw new UserError('PauseRequestMismatch');
       }
       sample.reaction = reaction;

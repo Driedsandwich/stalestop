@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test} from "forge-std/Test.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
 import {StaleStopMarket} from "../src/StaleStopMarket.sol";
 import {MockCallbackProxy} from "./TransportMocks.sol";
 
 contract MarketHandler is Test {
     StaleStopMarket private immutable market;
     address private immutable proxy;
-    address private immutable deployer;
+    address private immutable reactive;
     bool public leakedWhilePaused;
 
-    constructor(StaleStopMarket market_, address proxy_, address deployer_) {
+    constructor(StaleStopMarket market_, address proxy_, address reactive_) {
         market = market_;
         proxy = proxy_;
-        deployer = deployer_;
+        reactive = reactive_;
     }
 
     receive() external payable {}
@@ -30,12 +31,12 @@ contract MarketHandler is Test {
     function pause() external {
         uint256 lastUpdatedAt = market.lastUpdatedAt();
         vm.prank(proxy);
-        market.pause(deployer, lastUpdatedAt);
+        market.pause(reactive, lastUpdatedAt);
     }
 
     function refresh() external {
         vm.prank(proxy);
-        market.unpause(deployer, block.timestamp);
+        market.unpause(reactive, block.timestamp);
     }
 
     function repay(uint256 amount) external {
@@ -71,8 +72,9 @@ contract MarketInvariantTest is Test {
     function setUp() public {
         vm.warp(1000);
         address proxy = address(new MockCallbackProxy());
-        market = new StaleStopMarket(proxy, 10);
-        handler = new MarketHandler(market, proxy, address(this));
+        address reactive = makeAddr("reactive");
+        market = new StaleStopMarket(IPayable(payable(proxy)), reactive, 10);
+        handler = new MarketHandler(market, proxy, reactive);
         vm.deal(address(this), 10 ether);
         vm.deal(address(handler), 10 ether);
         market.fundLiquidity{value: 10 ether}();
