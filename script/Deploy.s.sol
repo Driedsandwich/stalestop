@@ -6,6 +6,8 @@ import {MockPriceFeed} from "../src/MockPriceFeed.sol";
 import {StaleStopMarket} from "../src/StaleStopMarket.sol";
 import {StaleStopReactive} from "../src/StaleStopReactive.sol";
 
+// If script simulation prevents deployment, run script/deploy-create.sh
+// with the same environment and register subscriptions separately.
 abstract contract TestnetDeployment is Script {
     error WrongChain(uint256 expected, uint256 actual);
     error UnsupportedDestination();
@@ -44,9 +46,10 @@ contract DeployMarket is TestnetDeployment {
         _requireChain(chainId);
         uint256 key = vm.envUint("DEPLOYER_PRIVATE_KEY");
         uint256 maxAge = vm.envUint("MAX_AGE_SECONDS");
+        uint256 topup = vm.envOr("MARKET_TOPUP_WEI", uint256(0));
 
         vm.startBroadcast(key);
-        market = new StaleStopMarket(proxy, maxAge);
+        market = new StaleStopMarket{value: topup}(proxy, maxAge);
         vm.stopBroadcast();
     }
 }
@@ -61,10 +64,10 @@ contract DeployReactive is TestnetDeployment {
         address feed = vm.envAddress("FEED_ADDRESS");
         address market = vm.envAddress("MARKET_ADDRESS");
         uint256 maxAge = vm.envUint("MAX_AGE_SECONDS");
-        address cronEmitter = vm.envOr("CRON_EMITTER", vm.parseJsonAddress(config, ".reactive.systemContract"));
-        uint256 cronTopic = vm.envUint("CRON_TOPIC");
+        address cronEmitter = vm.envOr("CRON_EMITTER", address(0));
+        uint256 cronTopic = vm.envOr("CRON_TOPIC", uint256(0));
         uint256 cronTimestampWord =
-            vm.envBool("CRON_USE_REACT_VM_CLOCK") ? type(uint256).max : vm.envUint("CRON_TIMESTAMP_WORD");
+            vm.envOr("CRON_USE_REACT_VM_CLOCK", true) ? type(uint256).max : vm.envUint("CRON_TIMESTAMP_WORD");
         uint256 topup = vm.envOr("REACTIVE_TOPUP_WEI", uint256(0));
 
         vm.startBroadcast(key);

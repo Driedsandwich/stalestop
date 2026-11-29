@@ -12,16 +12,18 @@ contract StaleStopReactive is AbstractReactive {
     event PauseRequested(uint256 indexed lastUpdatedAt, uint256 cronAt, bytes32 cronTxHash);
 
     uint256 private constant ORIGIN_CHAIN_ID = 84532;
-    uint256 private constant CRON_CHAIN_ID = 5318007;
     uint256 private constant PRICE_TOPIC = uint256(keccak256("PriceUpdated(uint256,uint256)"));
-    uint64 private constant CALLBACK_GAS = 100_000;
-    // Use only if the deployment confirms the ReactVM clock for a Cron event without a timestamp.
+    uint256 private constant CRON1_TOPIC = uint256(keccak256("Cron1(uint256)"));
+    uint64 private constant CALLBACK_GAS = 1_000_000;
     uint256 private constant REACT_VM_CLOCK = type(uint256).max;
+    uint256 private constant MIN_UNIX_TIMESTAMP = 1_000_000_000;
+    uint256 private constant MAX_PAUSE_ATTEMPTS = 3;
 
     address private immutable feed;
     address private immutable market;
     uint256 private immutable destinationChainId;
     uint256 private immutable maxAge;
+    uint256 private immutable cronChainId;
     address private immutable cronEmitter;
     uint256 private immutable cronTopic;
     uint256 private immutable cronTimestampWord;
@@ -30,6 +32,9 @@ contract StaleStopReactive is AbstractReactive {
 
     uint256 public lastUpdatedAt;
     uint256 public lastCronAt;
+    uint256 private lastForwardedAt;
+    uint256 private lastPauseAt;
+    uint256 private pauseAttempts;
 
     constructor(
         address feed_,
@@ -43,15 +48,15 @@ contract StaleStopReactive is AbstractReactive {
         if (
             feed_ == address(0) || market_ == address(0)
                 || (destinationChainId_ != 1301 && destinationChainId_ != 84532) || maxAge_ == 0
-                || cronEmitter_ == address(0) || cronTopic_ == 0 || cronTopic_ == REACTIVE_IGNORE
-                || (cronTimestampWord_ > 31 && cronTimestampWord_ != REACT_VM_CLOCK)
+                || cronTopic_ == REACTIVE_IGNORE || (cronTimestampWord_ > 31 && cronTimestampWord_ != REACT_VM_CLOCK)
         ) revert InvalidConfiguration();
         feed = feed_;
         market = market_;
         destinationChainId = destinationChainId_;
         maxAge = maxAge_;
-        cronEmitter = cronEmitter_;
-        cronTopic = cronTopic_;
+        cronChainId = block.chainid;
+        cronEmitter = cronEmitter_ == address(0) ? address(service) : cronEmitter_;
+        cronTopic = cronTopic_ == 0 ? CRON1_TOPIC : cronTopic_;
         cronTimestampWord = cronTimestampWord_;
     }
 
@@ -65,7 +70,7 @@ contract StaleStopReactive is AbstractReactive {
         if ((subscribed & mask) != 0) return;
         subscribed |= mask;
         service.subscribe(
-            cron ? CRON_CHAIN_ID : ORIGIN_CHAIN_ID,
+            cron ? cronChainId : ORIGIN_CHAIN_ID,
             cron ? cronEmitter : feed,
             cron ? cronTopic : PRICE_TOPIC,
             REACTIVE_IGNORE,
@@ -74,10 +79,17 @@ contract StaleStopReactive is AbstractReactive {
         );
     }
 
+    function unsubscribeCron() external rnOnly {
+        if (msg.sender != deployer) revert DeployerOnly();
+        if ((subscribed & 2) == 0) return;
+        subscribed &= ~uint8(2);
+        service.unsubscribe(cronChainId, cronEmitter, cronTopic, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE);
+    }
+
     function react(IReactive.LogRecord calldata log) external override vmOnly {
         if (log.chain_id == ORIGIN_CHAIN_ID && log._contract == feed && log.topic_0 == PRICE_TOPIC) {
             _onUpdate(log.data);
-        } else if (log.chain_id == CRON_CHAIN_ID && log._contract == cronEmitter && log.topic_0 == cronTopic) {
+        } else if (log.chain_id == cronChainId && log._contract == cronEmitter && log.topic_0 == cronTopic) {
             _onCron(log);
         }
     }
@@ -85,9 +97,17 @@ contract StaleStopReactive is AbstractReactive {
     function _onUpdate(bytes calldata data) private {
         if (data.length != 64) return;
         (uint256 price, uint256 updatedAt) = abi.decode(data, (uint256, uint256));
-        if (price == 0 || updatedAt <= lastUpdatedAt || updatedAt > block.timestamp) return;
+        if (price == 0 || updatedAt <= lastUpdatedAt) return;
 
         lastUpdatedAt = updatedAt;
+        // The destination validates freshness with its own clock. Forward the first update
+        // after a pause request promptly, and pace refreshes during normal operation.
+        if (pauseAttempts != 0) {
+            pauseAttempts = 0;
+        } else if (lastForwardedAt != 0 && updatedAt - lastForwardedAt < maxAge / 3) {
+            return;
+        }
+        lastForwardedAt = updatedAt;
         emit Callback(
             destinationChainId, market, CALLBACK_GAS, abi.encodeCall(StaleStopMarket.unpause, (address(0), updatedAt))
         );
@@ -97,15 +117,20 @@ contract StaleStopReactive is AbstractReactive {
         uint256 cronAt = block.timestamp;
         if (cronTimestampWord != REACT_VM_CLOCK) {
             uint256 offset = cronTimestampWord * 32;
-            if (log.data.length < offset + 32) return;
-            cronAt = uint256(bytes32(log.data[offset:offset + 32]));
+            if (log.data.length >= offset + 32) {
+                uint256 candidate = uint256(bytes32(log.data[offset:offset + 32]));
+                if (candidate >= MIN_UNIX_TIMESTAMP && candidate <= cronAt) cronAt = candidate;
+            }
         }
         uint256 updatedAt = lastUpdatedAt;
-        if (cronAt <= lastCronAt || cronAt > block.timestamp) return;
+        if (cronAt <= lastCronAt) return;
         lastCronAt = cronAt;
         if (updatedAt == 0 || cronAt < updatedAt || cronAt - updatedAt < maxAge) return;
 
-        // Each later stale tick retries delivery. The destination ignores duplicate pauses.
+        uint256 attempts = pauseAttempts;
+        if (attempts >= MAX_PAUSE_ATTEMPTS || (attempts != 0 && cronAt - lastPauseAt < maxAge)) return;
+        pauseAttempts = attempts + 1;
+        lastPauseAt = cronAt;
         emit PauseRequested(updatedAt, cronAt, bytes32(log.tx_hash));
         emit Callback(
             destinationChainId, market, CALLBACK_GAS, abi.encodeCall(StaleStopMarket.pause, (address(0), updatedAt))

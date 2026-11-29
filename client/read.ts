@@ -96,3 +96,9 @@ export async function status() {
   const [feed, last] = await Promise.all([feedHealth(snapshot.state.maxAge), lastPauses(1, snapshot)]);
   return { feed, market: snapshot.state, lastPause: last.pauses[0] ?? null };
 }
+
+export async function destinationEvidence() {
+  const snapshot = await marketState();
+  const recent = await lastPauses(1, snapshot);
+  return { market: snapshot.state, lastPause: recent.pauses[0] ?? null };
+}

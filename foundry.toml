@@ -2,7 +2,7 @@
 src = "src"
 test = "test"
 script = "script"
-solc = ".tmp/solc-0.8.28"
+solc_version = "0.8.28"
 evm_version = "paris"
 optimizer = true
 optimizer_runs = 1

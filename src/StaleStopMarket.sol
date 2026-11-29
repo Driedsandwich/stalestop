@@ -41,7 +41,7 @@ contract StaleStopMarket is AbstractCallback {
     mapping(address borrower => uint256) public collateral;
     mapping(address borrower => uint256) public debt;
 
-    constructor(address callbackProxy, uint256 maxAge_) AbstractCallback(callbackProxy) {
+    constructor(address callbackProxy, uint256 maxAge_) payable AbstractCallback(callbackProxy) {
         if (callbackProxy.code.length == 0 || maxAge_ == 0) revert InvalidConfiguration();
         maxAge = maxAge_;
         funds = new MarketFunds();

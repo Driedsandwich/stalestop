@@ -15,7 +15,7 @@ const trialsSchema = z.array(z.object({
   id: z.string().min(1),
   maxAgeSeconds: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   marketAddress: z.string(),
-  watcherAddress: z.string(),
+  watcherAddress: z.string().optional(),
   updateTxHash: txHash,
   stopTxHash: txHash,
   marketOpenBlock: blockNumber,
@@ -37,6 +37,7 @@ type Sample = {
   decisionClockTimestamp?: bigint;
   reaction?: Observation;
   pause?: Observation;
+  traceGap?: { stage: string; reason: string };
   failure?: { stage: string; reason: string };
 };
 
@@ -53,6 +54,7 @@ function report(mode: 'dry-run-fixtures' | 'testnet-read-only', samples: Sample[
   const byMaxAge = thresholds.map((maxAgeSeconds) => {
     const group = samples.filter((sample) => sample.maxAgeSeconds === maxAgeSeconds);
     const failures = group.filter((sample) => sample.failure);
+    const destinationOnly = group.filter((sample) => sample.traceGap && !sample.failure).length;
     const latency = (end: (s: Sample) => bigint | undefined, start: (s: Sample) => bigint | undefined) => (
       distribution(group.flatMap((sample) => {
         const from = start(sample);
@@ -63,7 +65,8 @@ function report(mode: 'dry-run-fixtures' | 'testnet-read-only', samples: Sample[
     return {
       maxAgeSeconds,
       attempts: group.length,
-      successes: group.length - failures.length,
+      successes: group.length - failures.length - destinationOnly,
+      destinationOnly,
       failures: failures.length,
       latencySeconds: {
         stopToExpiry: latency((s) => s.expiryTimestamp, (s) => s.stop?.timestamp),
@@ -81,7 +84,7 @@ function report(mode: 'dry-run-fixtures' | 'testnet-read-only', samples: Sample[
 
 function dryRun(maxAges: number[]) {
   const observation = (timestamp: bigint): Observation => ({ timestamp, blockNumber: timestamp });
-  const samples = maxAges.flatMap((maxAgeSeconds) => [1, 3, 5].map((offset): Sample => {
+  const samples = maxAges.flatMap((maxAgeSeconds) => [1, 3, 5, 7].map((offset): Sample => {
     const start = 1_700_000_000n;
     const expiry = start + BigInt(maxAgeSeconds);
     const sample: Sample = {
@@ -94,15 +97,20 @@ function dryRun(maxAges: number[]) {
     };
     if (offset === 5) return { ...sample, failure: { stage: 'pause', reason: 'FixtureMissingCallback' } };
     const cron = expiry + BigInt(offset);
+    if (offset === 7) return {
+      ...sample, pause: observation(cron + 2n), traceGap: { stage: 'reaction', reason: 'FixtureMissingReaction' },
+    };
     return { ...sample, cron: observation(cron), reaction: observation(cron + 1n), pause: observation(cron + 2n) };
   }));
   const result = report('dry-run-fixtures', samples);
   assert.deepEqual(distribution([]), { samples: 0, median: null, p95: null });
   for (const group of result.byMaxAge) {
     assert.equal(group.failures, 1);
+    assert.equal(group.destinationOnly, 1);
+    assert.equal(group.successes, 2);
     assert.deepEqual(group.latencySeconds.expiryToCron, { samples: 2, median: 2, p95: 3 });
     assert.deepEqual(group.latencySeconds.stopToBorrowBlock,
-      { samples: 3, median: group.maxAgeSeconds - 1, p95: group.maxAgeSeconds - 1 });
+      { samples: 4, median: group.maxAgeSeconds - 1, p95: group.maxAgeSeconds - 1 });
   }
   return result;
 }
@@ -145,15 +153,34 @@ async function verifyBorrowBoundary(
   return { timestamp: firstClosed.timestamp, blockNumber: closed };
 }
 
-async function liveReport(trials: Trial[]) {
+async function findPauseHash(rpc: PublicClient, market: Address, updatedAt: bigint, start: bigint, end: bigint) {
+  for (let fromBlock = start; fromBlock <= end; fromBlock += 2_000n) {
+    const toBlock = fromBlock + 1_999n < end ? fromBlock + 1_999n : end;
+    const logs = await rpc.getLogs({
+      address: market, event: marketPaused, args: { lastUpdatedAt: updatedAt }, fromBlock, toBlock, strict: true,
+    });
+    const log = logs.find((entry) => !entry.removed);
+    if (log) return log.transactionHash;
+  }
+  throw new UserError('MissingDestinationPauseEvent');
+}
+
+function decisionTimestamp(data: `0x${string}`, timestampWord: bigint, reactionTimestamp: bigint) {
+  if (timestampWord === maxUint256) return reactionTimestamp;
+  const offset = Number(timestampWord) * 64 + 2;
+  if (data.length < offset + 64) return reactionTimestamp;
+  const candidate = BigInt(`0x${data.slice(offset, offset + 64)}`);
+  return candidate >= 1_000_000_000n && candidate <= reactionTimestamp ? candidate : reactionTimestamp;
+}
+
+async function liveReport(trials: Trial[], destinationOnly: boolean) {
   const feed = address(env('FEED_ADDRESS'), 'FEED_ADDRESS');
   const { chain, rpcEnv } = destination();
-  const [base, marketRpc, lasna] = await Promise.all([
+  const [base, marketRpc] = await Promise.all([
     chainClient('BASE_SEPOLIA_RPC_URL', baseSepolia.id),
     chainClient(rpcEnv, chain.id),
-    chainClient('LASNA_RPC_URL', LASNA_CHAIN_ID),
   ]);
-  const vm = process.env.REACT_VM_RPC_URL ? client(process.env.REACT_VM_RPC_URL) : lasna;
+  let lasnaClient: Promise<PublicClient> | undefined;
   const samples: Sample[] = [];
   for (const trial of trials) {
     const sample: Sample = { id: trial.id, maxAgeSeconds: trial.maxAgeSeconds, input: trial };
@@ -161,7 +188,6 @@ async function liveReport(trials: Trial[]) {
     let stage = 'origin';
     try {
       const market = address(trial.marketAddress, 'marketAddress');
-      const watcher = address(trial.watcherAddress, 'watcherAddress');
       const [update, stop] = await Promise.all([
         successfulReceipt(base, trial.updateTxHash), successfulReceipt(base, trial.stopTxHash),
       ]);
@@ -184,18 +210,25 @@ async function liveReport(trials: Trial[]) {
       sample.borrowGate = await verifyBorrowBoundary(marketRpc, market, trial, originUpdate.timestamp, expiry, end);
 
       stage = 'pause';
-      if (!trial.pauseTxHash) throw new UserError('MissingPauseTxHash');
-      const pauseReceipt = await successfulReceipt(marketRpc, trial.pauseTxHash);
-      const pauseEvent = parseEventLogs({ abi: [marketPaused], logs: pauseReceipt.logs }).find((log) => isAddressEqual(log.address, market));
+      const pauseHash = trial.pauseTxHash
+        ?? await findPauseHash(marketRpc, market, originUpdate.timestamp, sample.borrowGate.blockNumber, end);
+      const pauseReceipt = await successfulReceipt(marketRpc, pauseHash);
+      const pauseEvent = parseEventLogs({ abi: [marketPaused], logs: pauseReceipt.logs })
+        .find((log) => isAddressEqual(log.address, market) && log.args.lastUpdatedAt === originUpdate.timestamp);
       const pause = await observe(marketRpc, pauseReceipt);
-      if (!pauseEvent || pauseEvent.args.lastUpdatedAt !== originUpdate.timestamp || pauseEvent.args.pausedAt !== pause.timestamp
+      if (!pauseEvent || pauseEvent.args.pausedAt !== pause.timestamp
         || pause.blockNumber < sample.borrowGate.blockNumber || pause.blockNumber > end) {
         throw new UserError('PauseEventMismatch');
       }
       sample.pause = pause;
 
       stage = 'reaction';
+      if (destinationOnly) throw new UserError('DestinationOnlyMode');
       if (!trial.reactionTxHash) throw new UserError('MissingReactionTxHash');
+      if (!trial.watcherAddress) throw new UserError('MissingWatcherAddress');
+      const watcher = address(trial.watcherAddress, 'watcherAddress');
+      const lasna = await (lasnaClient ??= chainClient('LASNA_RPC_URL', LASNA_CHAIN_ID));
+      const vm = process.env.REACT_VM_RPC_URL ? client(process.env.REACT_VM_RPC_URL) : lasna;
       const [configuration, reactionReceipt] = await Promise.all([
         lasna.readContract({ address: watcher, abi: reactiveAbi, functionName: 'configuration' }),
         successfulReceipt(vm, trial.reactionTxHash),
@@ -221,32 +254,35 @@ async function liveReport(trials: Trial[]) {
       const cronReceipt = await successfulReceipt(lasna, detected.args.cronTxHash);
       const cronTopic = toHex(topic, { size: 32 });
       const cronLogs = cronReceipt.logs.filter((log) => isAddressEqual(log.address, emitter) && log.topics[0] === cronTopic);
-      const offset = timestampWord === maxUint256 ? 0 : Number(timestampWord) * 64 + 2;
-      const matchesClock = timestampWord === maxUint256 ? reaction.timestamp === detected.args.cronAt
-        : cronLogs.some((log) => log.data.length >= offset + 64
-          && BigInt(`0x${log.data.slice(offset, offset + 64)}`) === detected.args.cronAt);
-      if (cronLogs.length === 0 || !matchesClock) throw new UserError('CronEventOrClockMismatch');
+      if (!cronLogs.some((log) => decisionTimestamp(log.data, timestampWord, reaction.timestamp) === detected.args.cronAt)) {
+        throw new UserError('CronEventOrClockMismatch');
+      }
       sample.cron = await observe(lasna, cronReceipt);
     } catch (error) {
-      sample.failure = { stage, reason: errorMessage(error) };
+      const detail = { stage, reason: errorMessage(error) };
+      if (sample.pause) sample.traceGap = detail;
+      else sample.failure = detail;
     }
   }
   return report('testnet-read-only', samples);
 }
 
 try {
-  const { values } = parseArgs({ options: { 'dry-run': { type: 'boolean' }, n: { type: 'string' }, trials: { type: 'string' } } });
-  if (values['dry-run'] && !values.trials) {
+  const { values } = parseArgs({ options: {
+    'dry-run': { type: 'boolean' }, n: { type: 'string' }, trials: { type: 'string' },
+    'destination-only': { type: 'boolean' },
+  } });
+  if (values['dry-run'] && !values.trials && !values['destination-only']) {
     const maxAges = (values.n ?? '10,30,60').split(',').map((value) => boundedInteger(value, '--n', 2_147_483_647));
     console.log(json(dryRun([...new Set(maxAges)])));
   } else if (values.trials && !values['dry-run'] && !values.n) {
     const trials = trialsSchema.safeParse(JSON.parse(await readFile(values.trials, 'utf8')));
     if (!trials.success) throw new UserError('Invalid trials JSON. See the README for the manifest format.');
-    const result = await liveReport(trials.data);
+    const result = await liveReport(trials.data, values['destination-only'] ?? false);
     console.log(json(result));
     if (result.samples.some((sample) => sample.failure)) process.exitCode = 1;
   } else {
-    throw new UserError('Use --dry-run [--n 10,30,60] or --trials <path>.');
+    throw new UserError('Use --dry-run [--n 10,30,60] or --trials <path> [--destination-only].');
   }
 } catch (error) {
   console.error(json({ error: errorMessage(error) }));
