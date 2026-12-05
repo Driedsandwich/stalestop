@@ -1,0 +1,112 @@
+### 2026-12-05T02:21:15Z fundLiquidity
+{"status":"0x1","transactionHash":"0xcabd39e07c7d5800647ca4a433dfd3e84bae1436019e781a62be2cb73a55f1bd"}
+### 2026-12-05T02:21:17Z addCollateral
+{"status":null,"transactionHash":null}
+### 2026-12-05T02:21:19Z feed publish
+{
+  "action": "publish",
+  "transactionHash": "0xb39b288715cc5d6e38fcab4eac1da32fa1a64fd97ab8e28fbe140b4f0796bc45",
+  "blockNumber": "67577062",
+  "price": "10000000000",
+  "updatedAt": "1796437281"
+}
+### 2026-12-05T02:21:41Z status
+{
+  "feed": {
+    "chainId": 84532,
+    "address": "0x50F75905B9aed109c7cC7448BC1EdfdC2CA31d83",
+    "blockNumber": "67577174",
+    "blockTimestamp": "1796437303",
+    "lastUpdatedAt": "1796437281",
+    "ageSeconds": "22",
+    "maxAgeSeconds": "30",
+    "price": "10000000000",
+    "publisherRunning": true,
+    "freshness": "fresh"
+  },
+  "market": {
+    "chainId": 1301,
+    "address": "0x3928028882C1081646E67cD753027F723DCeD656",
+    "blockNumber": "69584873",
+    "blockTimestamp": "1796437301",
+    "paused": false,
+    "borrowsBlocked": false,
+    "lastUpdatedAt": "1796437281",
+    "maxAge": "30",
+    "ageSeconds": "20",
+    "borrowGateReason": "borrowing_enabled"
+  },
+  "lastPause": null
+}
+### 2026-12-05T02:21:53Z addCollateral
+{"status":"0x1","transactionHash":"0x741856d6d79460eed716e3ec9b0a8f52340b1cd2e0db9e8731f7a8888354c4dd"}
+### 2026-12-05T02:21:55Z feed publish (fresh heartbeat)
+{
+  "action": "publish",
+  "transactionHash": "0x06b5c3fb064247be82b42eb0470c571f560b2373c6e1e69891ea505f10a609d3",
+  "blockNumber": "67577242",
+  "price": "10000000000",
+  "updatedAt": "1796437317"
+}
+### 2026-12-05T02:22:03Z market accepted?
+1796437317 [1.796e9]
+### 2026-12-05T02:22:04Z borrow 1 while fresh
+{"status":"0x1","transactionHash":"0x5644455260ba16d46fd7534296d95a495db519085f1c885973db1a4800f102ad"}
+### 2026-12-05T02:22:06Z feed stop
+{
+  "action": "stop",
+  "transactionHash": "0xbd4e0e67ca698ce6855429a339f7e8d9645da38c724f80116f08d3048dd70074",
+  "blockNumber": "67577299",
+  "lastUpdatedAt": "1796437317",
+  "stoppedAt": "1796437328"
+}
+02:22:18 paused=false
+02:22:30 paused=false
+02:22:41 paused=true
+### 2026-12-05T02:22:41Z evidence
+{
+  "market": {
+    "chainId": 1301,
+    "address": "0x3928028882C1081646E67cD753027F723DCeD656",
+    "blockNumber": "69584933",
+    "blockTimestamp": "1796437361",
+    "paused": true,
+    "borrowsBlocked": true,
+    "lastUpdatedAt": "1796437317",
+    "maxAge": "30",
+    "ageSeconds": "44",
+    "borrowGateReason": "paused_by_callback"
+  },
+  "lastPause": {
+    "lastUpdatedAt": "1796437317",
+    "pausedAt": "1796437349",
+    "blockNumber": "69584921",
+    "transactionHash": "0x6df7051a8844fb5be4f18197aa849269f9fbb51ae7674071c590534294b7c49a"
+  }
+}
+### 2026-12-05T02:22:43Z borrow 1 while stale (expect revert)
+{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"Failed to estimate gas: server returned an error response: error code 3: execution reverted, data: \"0xe6797f70\""}],"warnings":[]}
+### 2026-12-05T02:22:45Z repay 1 while paused
+{"status":"0x1","transactionHash":"0x5b6e08984959b1366338a6fd271cc09af05162ccfe0074ad4e9d57b6221de916"}
+### 2026-12-05T02:22:57Z feed resume
+{
+  "action": "resume",
+  "transactionHash": "0x7989904b1a8630e2a6e605d0acad931a76e70ad0cb3eb4079a60294eb0c7696c",
+  "blockNumber": "67577554",
+  "price": "10000000000",
+  "updatedAt": "1796437379"
+}
+02:23:00 paused=true
+02:23:06 paused=false
+### 2026-12-05T02:23:06Z borrow 1 after resume
+{"status":"0x1","transactionHash":"0x2b7cbd331826bf67a6c15b776be6b267985ec276f01b98a478d0ef6997319ceb"}
+### 2026-12-05T02:23:08Z unsubscribeCron
+{"status":"0x1","transactionHash":"0x65cc8a3ad808e467c5924e3cc27f4675928525320dc318c5a5e067593e5ae466"}
+### 2026-12-05T02:23:13Z feed stop (end of demo)
+{
+  "action": "stop",
+  "transactionHash": "0x85c480022e3f3d07da5615fd21caf35f680665cbc16e3924f906208800f84e18",
+  "blockNumber": "67577634",
+  "lastUpdatedAt": "1796437379",
+  "stoppedAt": "1796437395"
+}

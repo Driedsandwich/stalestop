@@ -1,0 +1,99 @@
+{
+  "mode": "testnet-read-only",
+  "byMaxAge": [
+    {
+      "maxAgeSeconds": 30,
+      "attempts": 1,
+      "successes": 1,
+      "destinationOnly": 0,
+      "failures": 0,
+      "latencySeconds": {
+        "stopToExpiry": {
+          "samples": 1,
+          "median": 19,
+          "p95": 19
+        },
+        "expiryToCron": {
+          "samples": 1,
+          "median": -2,
+          "p95": -2
+        },
+        "cronToReaction": {
+          "samples": 1,
+          "median": 2,
+          "p95": 2
+        },
+        "reactionToPause": {
+          "samples": 1,
+          "median": 2,
+          "p95": 2
+        },
+        "cronToPause": {
+          "samples": 1,
+          "median": 4,
+          "p95": 4
+        },
+        "stopToPause": {
+          "samples": 1,
+          "median": 21,
+          "p95": 21
+        },
+        "stopToBorrowBlock": {
+          "samples": 1,
+          "median": 19,
+          "p95": 19
+        }
+      }
+    }
+  ],
+  "samples": [
+    {
+      "id": "n30-trial1",
+      "maxAgeSeconds": 30,
+      "input": {
+        "id": "n30-trial1",
+        "maxAgeSeconds": 30,
+        "marketAddress": "0x3928028882C1081646E67cD753027F723DCeD656",
+        "watcherAddress": "0x654902dc08D0b405195f38015C180f32288786a6",
+        "watcherDeploymentBlock": "9979266",
+        "updateTxHash": "0x06b5c3fb064247be82b42eb0470c571f560b2373c6e1e69891ea505f10a609d3",
+        "stopTxHash": "0xbd4e0e67ca698ce6855429a339f7e8d9645da38c724f80116f08d3048dd70074",
+        "marketOpenBlock": "69584899",
+        "marketEndBlock": "69584940",
+        "pauseTxHash": "0x6df7051a8844fb5be4f18197aa849269f9fbb51ae7674071c590534294b7c49a",
+        "reactionTxHash": "0x6f75516e555676f4103a9ac9ef1092333c802d17ab8f2709338ef869c2ae181c"
+      },
+      "update": {
+        "timestamp": "1796437317",
+        "blockNumber": "67577242",
+        "transactionHash": "0x06b5c3fb064247be82b42eb0470c571f560b2373c6e1e69891ea505f10a609d3"
+      },
+      "stop": {
+        "timestamp": "1796437328",
+        "blockNumber": "67577299",
+        "transactionHash": "0xbd4e0e67ca698ce6855429a339f7e8d9645da38c724f80116f08d3048dd70074"
+      },
+      "expiryTimestamp": "1796437347",
+      "borrowGate": {
+        "timestamp": "1796437347",
+        "blockNumber": "69584919"
+      },
+      "pause": {
+        "timestamp": "1796437349",
+        "blockNumber": "69584921",
+        "transactionHash": "0x6df7051a8844fb5be4f18197aa849269f9fbb51ae7674071c590534294b7c49a"
+      },
+      "reaction": {
+        "timestamp": "1796437347",
+        "blockNumber": "9979362",
+        "transactionHash": "0x6f75516e555676f4103a9ac9ef1092333c802d17ab8f2709338ef869c2ae181c"
+      },
+      "decisionClockTimestamp": "1796437347",
+      "cron": {
+        "timestamp": "1796437345",
+        "blockNumber": "9979361",
+        "transactionHash": "0xc2a4389a398e26ee2c751d044660154faf022fe9c880218547cd64da21e1de03"
+      }
+    }
+  ]
+}

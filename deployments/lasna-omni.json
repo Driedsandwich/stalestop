@@ -1,0 +1,52 @@
+{
+  "network": "lasna-omni",
+  "configuration": {
+    "deployer": "0x4e518f0df5449C77C927D0229d86fBf824B1AEC7",
+    "originChainId": 84532,
+    "reactiveChainId": 5318007,
+    "destinationChainId": 1301,
+    "systemContract": "0x8888888888888888888888888888888888888888",
+    "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+    "maxAgeSeconds": "30",
+    "cronEmitter": "0x0000000000000000000000000000000000000000",
+    "cronTopic": "0",
+    "cronTimestampWord": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    "reactiveTopupWei": "2000000000000000000",
+    "marketTopupWei": "500000000000000"
+  },
+  "feed": {
+    "transactionHash": "0xb00cab9bb70fbb9761d50e2557ce08dcc60bdc4a3fb4d0f676b138d3b6744b80",
+    "address": "0x50F75905B9aed109c7cC7448BC1EdfdC2CA31d83",
+    "blockNumber": "67576834"
+  },
+  "reactive": {
+    "transactionHash": "0x33429e2327c609c23ebc7c70eecd5ac04cad9e48459b234e4959d607cc8b0c98",
+    "address": "0x654902dc08D0b405195f38015C180f32288786a6",
+    "blockNumber": "9979266"
+  },
+  "market": {
+    "transactionHash": "0x2d8e26e08593afe8b5516b2938f171ff7f782439122b752931aa04918de860c0",
+    "address": "0x3928028882C1081646E67cD753027F723DCeD656",
+    "blockNumber": "69584818"
+  },
+  "setMarket": {
+    "transactionHash": "0x0f1129752fcd14ba9ad994411aa15c796f085ddea290a3afe031b9631ac4fb6b",
+    "blockNumber": "9979274"
+  },
+  "reactiveDeposit": {
+    "transactionHash": "0x91c1c3b5bb7cdef081304a8eedaf19269a23ea5354674ff843afa1ad9b4381eb",
+    "blockNumber": "9979278"
+  },
+  "marketDeposit": {
+    "transactionHash": "0x2a27f778c6f36f2fe556d9a2a34571b4f381208040658965ead68f60019d4237",
+    "blockNumber": "69584830"
+  },
+  "subscribePrice": {
+    "transactionHash": "0x25734289ad94cb9900403cae625700d75e5993e40a6fb5ff29c6e798dd85f104",
+    "blockNumber": "9979285"
+  },
+  "subscribeCron": {
+    "transactionHash": "0x2b767e01f0c4173da77855ed6d3f81e818b92ea5a17ccbb9fc6316f5fbe5e5e1",
+    "blockNumber": "9979288"
+  }
+}
