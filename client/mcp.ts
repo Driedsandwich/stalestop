@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { errorMessage, json } from './config.js';
+import { errorMessage, json, UserError } from './config.js';
 import { feedHealth, lastPauses, marketState } from './read.js';
 
 const server = new McpServer({ name: 'stalestop', version: '0.1.0' });
@@ -11,7 +11,8 @@ async function reply(read: () => Promise<unknown>) {
   try {
     return { content: [{ type: 'text' as const, text: json(await read()) }] };
   } catch (error) {
-    return { isError: true, content: [{ type: 'text' as const, text: json({ error: errorMessage(error) }) }] };
+    const hint = error instanceof UserError ? '' : ': the read failed. Check the RPC URLs and the contract addresses.';
+    return { isError: true, content: [{ type: 'text' as const, text: json({ error: errorMessage(error) + hint }) }] };
   }
 }
 
