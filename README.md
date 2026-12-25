@@ -99,6 +99,8 @@ The default route is **Base Sepolia (84532) → Lasna (5318007) → Unichain Sep
 Install Foundry and `jq`, then install the dependencies from the build section. Export `BASE_SEPOLIA_RPC_URL`, `LASNA_RPC_URL`, `UNICHAIN_SEPOLIA_RPC_URL` for the default route, `DEPLOYER_PRIVATE_KEY` and `MAX_AGE_SECONDS`. See `config/env.sample`. The deployer needs Base Sepolia ETH, destination test ETH and Lasna lREACT. The feed publisher is its deployer. Set `FEED_PRIVATE_KEY` to that publisher’s key for the feed commands. Set `SOLC_PATH` to the downloaded compiler path if you installed it in the checkout.
 
 ```sh
+# First run only: set aside the committed record of the 2026-12-05 testnet run (made with another deployer)
+mv -n deployments/lasna-omni.json deployments/lasna-omni.2026-12-05.json
 bash script/deploy-omni.sh
 ```
 
@@ -126,6 +128,7 @@ Cron1 comes from `0x0000000000000000000000000000000000fffFfF` on Lasna. Its topi
 For later top-ups, use the system or proxy’s `depositTo(address)` again. Sending native currency to a contract credits its own balance. Each contract’s deployer can call `coverDebt()` to pay the contract’s outstanding debt from that balance. Fund the demo lending vault and borrower collateral separately.
 
 ```sh
+export DEMO_LIQUIDITY_WEI=1 DEMO_COLLATERAL_WEI=2
 cast send "$MARKET_ADDRESS" 'fundLiquidity()' --value "$DEMO_LIQUIDITY_WEI" \
   --rpc-url "$DESTINATION_RPC_URL" --private-key "$DEPLOYER_PRIVATE_KEY"
 cast send "$MARKET_ADDRESS" 'addCollateral()' --value "$DEMO_COLLATERAL_WEI" \
